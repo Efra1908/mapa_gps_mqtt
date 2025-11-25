@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title> Mapa GPS </title>
+    
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        body { margin: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        #map { height: 100vh; width: 100%; } /* Mapa pantalla completa */
+        
+        /* Caja flotante de info */
+        #info-box {
+            position: absolute;
+            top: 10px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 1000; /* Por encima del mapa */
+            background: rgba(255, 255, 255, 0.9);
+            padding: 10px 20px;
+            border-radius: 20px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.2);
+            text-align: center;
+            font-weight: bold;
+        }
+        .status-dot {
+            height: 10px; width: 10px; 
+            background-color: #bbb; 
+            border-radius: 50%; 
+            display: inline-block;
+            margin-right: 5px;
+        }
+    </style>
+    
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.0.1/mqttws31.min.js"></script>
+</head>
+<body>
+
+    <div id="info-box">
+        <span id="status-light" class="status-dot"></span>
+        <span id="coords">Esperando conexión...</span>
+    </div>
+
+    <div id="map"></div>
+
+    <script>
+        // --- CONFIGURACIÓN MQTT ---
+        const mqtt_broker = "broker.hivemq.com";
+        const mqtt_port = 8000; // Puerto WebSockets
+        const mqtt_topic = "efrain/esp32/ubicacion";
+
+        // --- 1. INICIALIZAR MAPA ---
+        var initialLat = 20.66;
+        var initialLng = -100.42;
+        var map = L.map('map').setView([initialLat, initialLng], 12); 
+
+        // Capa de mapa
+        L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+            attribution: '&copy; OpenStreetMap &copy; CARTO',
+            maxZoom: 20
+        }).addTo(map);
+
+        // --- COORDENADAS DE LA ESTACIÓN ---
+        const estacionInformaticaLatLng = [20.7036, -100.4478];
+
+        // --- AÑADIR MARCADORES FIJOS ---
+
+        // 1. Estación Facultad de Informática (Gris)
+        L.circleMarker(estacionInformaticaLatLng, {
+            radius: 7,
+            fillColor: "#808080", // Gris
+            color: "#4d4d4d",
+            weight: 1,
+            opacity: 1,
+            fillOpacity: 0.8
+        }).addTo(map).bindPopup("Estación Facultad de Informática");
+
+        // 2. Ubicación Real (Punto Azul Fijo) - Radio reducido a 4
+        L.circleMarker(estacionInformaticaLatLng, { 
+            radius: 4, // ¡Punto azul más pequeño!
+            fillColor: "#007bff", // Azul
+            color: "#ffffff",
+            weight: 1.5,
+            opacity: 1,
+            fillOpacity: 0.9
+        }).addTo(map).bindPopup("Ubicación Real");
+
+
+        // 3. Estación Bernardo Quintana (Gris)
+        L.circleMarker([20.6166, -100.4011], {
+            radius: 7,
+            fillColor: "#808080", // Gris
+            color: "#4d4d4d",
+            weight: 1,
+            opacity: 1,
+            fillOpacity: 0.8
+        }).addTo(map).bindPopup("Estación Bernardo Quintana");
+        
+        // 4. Estación CU (Gris)
+        L.circleMarker([20.5933, -100.41], {
+            radius: 7,
+            fillColor: "#808080", // Gris
+            color: "#4d4d4d",      
+            weight: 1,
+            opacity: 1,
+            fillOpacity: 0.8
+        }).addTo(map).bindPopup("Estación CU");
+
+
+        // VARIABLES DEL RASTREO
+        var gpsDot = null; // El puntito que se mueve (Verde)
+
+        // --- 2. CONEXIÓN MQTT ---
+        var clientID = "map_client_" + Math.random().toString(16).substr(2, 8);
+        var client = new Paho.MQTT.Client(mqtt_broker, mqtt_port, clientID);
+
+        client.onConnectionLost = onConnectionLost;
+        client.onMessageArrived = onMessageArrived;
+
+        client.connect({ onSuccess: onConnect, onFailure: onFail });
+
+        function onConnect() {
+            console.log("Conectado MQTT");
+            document.getElementById("status-light").style.backgroundColor = "#28a745"; // Verde
+            document.getElementById("coords").innerText = "Conectado. Esperando GPS...";
+            client.subscribe(mqtt_topic);
+        }
+
+        function onFail(e) {
+            console.log("Fallo conexión", e);
+            document.getElementById("status-light").style.backgroundColor = "#dc3545"; // Rojo
+        }
+
+        function onConnectionLost(responseObject) {
+            if (responseObject.errorCode !== 0) {
+                console.log("Conexión perdida:" + responseObject.errorMessage);
+                document.getElementById("status-light").style.backgroundColor = "#dc3545"; // Rojo
+            }
+        }
+
+        // --- 3. LÓGICA VISUAL (EL PUNTITO QUE SE MUEVE - VERDE) ---
+        function onMessageArrived(message) {
+            try {
+                var data = JSON.parse(message.payloadString);
+                var lat = parseFloat(data.lat);
+                var lng = parseFloat(data.lng);
+                
+                var newLatLng = new L.LatLng(lat, lng);
+
+                // 1. Actualizar texto
+                document.getElementById("coords").innerText = lat.toFixed(5) + ", " + lng.toFixed(5);
+
+                // 2. Manejo del PUNTITO (Verde)
+                if (!gpsDot) {
+                    // Crear el punto (Círculo Verde de rastreo)
+                    gpsDot = L.circleMarker(newLatLng, {
+                        radius: 8,
+                        fillColor: "#28a745", // Verde para rastreo
+                        color: "#ffffff",      // Borde blanco
+                        weight: 2,
+                        opacity: 1,
+                        fillOpacity: 1
+                    }).addTo(map).bindPopup("Ubicación Policía").openPopup();
+                    
+                    // Zoom inicial rápido a la ubicación
+                    map.setView(newLatLng, 16); 
+                } else {
+                    // MOVER el puntito suavemente
+                    gpsDot.setLatLng(newLatLng);
+                    // Asegurarse de que el popup esté en su lugar
+                    if(!gpsDot.getPopup()) {
+                        gpsDot.bindPopup("Ubicación Policía");
+                    }
+                    // Centrar el mapa en el puntito (Efecto "Seguimiento")
+                    map.panTo(newLatLng); 
+                }
+
+            } catch (e) {
+                console.error("Error datos: ", e);
+            }
+        }
+    </script>
+</body>
+</html>
